@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "SSE Music",
+    "slug": "sse-music",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "icon": "./assets/icon.png",
+    "android": {
+      "package": "sse.music.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#e5383b"
+      }
+    },
+    "plugins": [
+      "expo-audio",
+      [
+        "expo-media-library",
+        {
+          "granularPermissions": [
+            "audio"
+          ]
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/adaptive-icon.png",
+          "backgroundColor": "#000000",
+          "imageWidth": 200
+        }
+      ],
+      "./plugins/withSigning"
+    ]
+  }
+}
