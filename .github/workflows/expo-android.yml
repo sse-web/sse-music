@@ -19,7 +19,8 @@ jobs:
     env:
       HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
       # Read by the app at build time. Works with repository secrets OR variables.
-      EXPO_PUBLIC_JAMENDO_ID: ${{ secrets.JAMENDO_ID || vars.JAMENDO_ID }}
+      EXPO_PUBLIC_YT_KEY: ${{ secrets.YT_API_KEY || vars.YT_API_KEY }}
+      EXPO_PUBLIC_AUDIUS_KEY: ${{ secrets.AUDIUS_KEY || vars.AUDIUS_KEY }}
     steps:
       - uses: actions/checkout@v4
 

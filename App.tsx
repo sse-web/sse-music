@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { View, Text, TextInput, Pressable, FlatList, ScrollView, Modal, Alert, BackHandler, ActivityIndicator, Image, type TextProps, type PressableProps } from 'react-native';
+import { View, Text, TextInput, Pressable, Linking, FlatList, ScrollView, Modal, Alert, BackHandler, ActivityIndicator, Image, Share, type TextProps, type PressableProps } from 'react-native';
 import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
 import { load, save, scan, pickFolder, search, download, type Track, type Data, type Result } from './store';
+import { Press, Appear, Spin } from './anim';
+import { OnlineScreen } from './online';
+import { findLyrics, type Line } from './lrc';
 
 type Icon = ComponentProps<typeof Ionicons>['name'];
 
@@ -34,7 +37,10 @@ function Main() {
   const [q, setQ] = useState('');
   const [results, setResults] = useState<Result[]>([]);
   const [sorted, setSorted] = useState(false);
-  const [editLyric, setEditLyric] = useState(false);
+  const [lines, setLines] = useState<Line[]>([]);
+  const [sheet, setSheet] = useState<'queue' | 'history' | 'settings' | 'edit' | 'song' | null>(null);
+  const [song, setSong] = useState<Track | null>(null);
+  const [rate, setRate] = useState(1);
   const barWidth = useRef(1);
   const [busy, setBusy] = useState<string | null>(null);
   const [queue, setQueue] = useState<Track[]>([]);
@@ -72,6 +78,7 @@ function Main() {
     if (!d) return;
     setQueue(list); setNow(t);
     player.replace({ uri: t.uri });
+    player.setPlaybackRate(rate);
     player.play();
     player.setActiveForLockScreen(true, { title: t.title, artist: t.artist });
     update({ recent: [t.id, ...d.recent.filter(i => i !== t.id)].slice(0, 50) });
@@ -85,6 +92,13 @@ function Main() {
   useEffect(() => { player.loop = mode === 'one'; }, [mode, now]);
   useEffect(() => { if (status.didJustFinish && mode !== 'one') step(1); }, [status.didJustFinish]);
 
+  useEffect(() => {
+    let live = true;
+    setLines([]);
+    if (now && d) findLyrics(now, [d.musicDir ?? null, d.dir]).then(l => { if (live) setLines(l); });
+    return () => { live = false; };
+  }, [now?.id, d?.musicDir, d?.dir]);
+
   if (!d) return <ActivityIndicator style={{ flex: 1, backgroundColor: '#000' }} color={RED} />;
 
   const chooseFolder = async () => {
@@ -92,6 +106,9 @@ function Main() {
     if (dir) { update({ dir }); rescan(dir); }
     return dir;
   };
+  const chooseMusicDir = async () => { const dir = await pickFolder(); if (dir) update({ musicDir: dir }); };
+  const at = Math.max(0, lines.filter(l => l.at <= status.currentTime).length - 1);
+  const openIn = (base: string) => q.trim() ? Linking.openURL(base + encodeURIComponent(q.trim())) : Alert.alert('Type a song name first');
   const runSearch = () => {
     setBusy('search');
     search(q).then(r => { setResults(r); if (!r.length) Alert.alert('No downloadable songs found', 'Try another name.'); })
@@ -103,18 +120,23 @@ function Main() {
     setBusy(item.id);
     try {
       const file = await download(item, dir);
-      update({ dir, albums: { ...d.albums, [file.replace(/\.mp3$/, '')]: item.album_name } });
+      update({ dir, });
       await rescan(dir);
       Alert.alert('Downloaded', file);
     } catch (e) { Alert.alert('Download failed', e instanceof Error ? e.message : String(e)); }
     setBusy(null);
   };
-  const addToList = (t: Track) => Alert.alert('Add to playlist', t.title,
-    Object.keys(d.lists).slice(-3).map(n => ({ text: n, onPress: () => update({ lists: { ...d.lists, [n]: [...new Set([...d.lists[n], t.id])] } }) })),
-    { cancelable: true });
-  const rowMenu = (t: Track) => Alert.alert(t.title, t.artist, [
-    { text: d.fav.includes(t.id) ? 'Unfavorite' : 'Favorite', onPress: () => update({ fav: d.fav.includes(t.id) ? d.fav.filter(i => i !== t.id) : [...d.fav, t.id] }) },
-    { text: 'Add to playlist', onPress: () => addToList(t) }], { cancelable: true });
+    const rowMenu = (t: Track) => { setSong(t); setSheet('song'); };
+  const playNext = (t: Track) => {
+    if (!now) return play(t, [t]);
+    const rest = queue.filter(x => x.id !== t.id);
+    rest.splice(rest.findIndex(x => x.id === now.id) + 1, 0, t);
+    setQueue(rest);
+  };
+  const toggleList = (name: string, id: string) => {
+    const ids = d.lists[name];
+    update({ lists: { ...d.lists, [name]: ids.includes(id) ? ids.filter(i => i !== id) : [...ids, id] } });
+  };
   const heart = (t: Track) => <Btn icon={d.fav.includes(t.id) ? 'heart' : 'heart-outline'} color={d.fav.includes(t.id) ? RED : GREY}
     onPress={() => update({ fav: d.fav.includes(t.id) ? d.fav.filter(i => i !== t.id) : [...d.fav, t.id] })} />;
   const sleep = () => Alert.alert('Sleep timer', 'Pause music after', [15, 30, 60].map(m => ({ text: `${m} min`, onPress: () => setTimeout(() => player.pause(), m * 60000) })), { cancelable: true });
@@ -125,7 +147,7 @@ function Main() {
     return sorted ? list.sort((a, b) => a[0].localeCompare(b[0])) : list;
   };
   const key = ({ Albums: albumOf, Artists: (t: Track) => t.artist, Folders: (t: Track) => t.folder } as Record<string, (t: Track) => string>)[tab];
-  const shown = filter ? filter.test() : tracks.filter(t => `${t.title} ${t.artist}`.toLowerCase().includes(screen === 'find' ? q.toLowerCase() : ''));
+  const shown = filter ? filter.test() : [...tracks].sort((a, b) => sorted ? a.title.localeCompare(b.title) : 0).filter(t => `${t.title} ${t.artist}`.toLowerCase().includes(screen === 'find' ? q.toLowerCase() : ''));
   const byIds = (ids: string[]) => ids.map(i => tracks.find(t => t.id === i)).filter((t): t is Track => !!t);
   const songs = filter || tab === 'Tracks' || screen === 'find';
 
@@ -133,48 +155,52 @@ function Main() {
     <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }}>
       <View style={{ flex: 1, paddingHorizontal: 16 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 24, paddingVertical: 16 }}>
-          <T s={30} style={{ flex: 1, fontWeight: 'bold' }}>{screen === 'search' ? 'Search music' : 'Library'}</T>
+          <T s={30} style={{ flex: 1, fontWeight: 'bold' }}>{screen === 'search' ? 'Downloads' : screen === 'online' ? 'Online' : 'Library'}</T>
           <Btn icon="search" onPress={() => { setQ(''); setFilter(null); setScreen('find'); }} />
-          <Btn icon="chatbox-outline" onPress={() => Alert.alert('SSE Music', 'Feedback is coming soon.')} />
-          <Pressable onPress={chooseFolder} style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: '#00897b', alignItems: 'center', justifyContent: 'center' }}><T>S</T></Pressable>
+          <Btn icon="chatbox-outline" onPress={() => Alert.alert('Messages', 'No new messages.')} />
+          <Pressable onPress={() => setSheet('settings')} style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: '#00897b', alignItems: 'center', justifyContent: 'center' }}><T>S</T></Pressable>
         </View>
 
-        {screen === 'scan' ? <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 }}>
+        {screen === 'online' ? <OnlineScreen saved={d.online ?? []} onSave={online => update({ online })} onPlay={() => player.pause()} /> : screen === 'scan' ? <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 }}>
           <Art size={120} />
           <T s={22}>Scan</T>
           <T c={GREY} numberOfLines={4} style={{ textAlign: 'center' }}>If you have songs downloaded that were not found by scanning, please save or move them to Device Storage - Download or Music folder</T>
           <Pressable onPress={() => { rescan(d.dir); setScreen('library'); }} style={{ alignSelf: 'stretch', backgroundColor: RED, borderRadius: 30, padding: 16, alignItems: 'center' }}><T>Start scanning</T></Pressable>
         </View> : screen === 'search' ? <>
           <TextInput style={input} placeholder="Song or artist" placeholderTextColor={GREY} value={q} onChangeText={setQ} onSubmitEditing={runSearch} returnKeyType="search" />
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+            {([['YouTube Music', 'https://music.youtube.com/search?q='], ['Spotify', 'https://open.spotify.com/search/']]).map(([n, u]) =>
+              <Pressable key={n} onPress={() => openIn(u)} style={{ backgroundColor: CARD, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8 }}><T s={13}>Open in {n}</T></Pressable>)}
+          </View>
           {busy === 'search' && <ActivityIndicator color={RED} />}
           <FlatList data={results} keyExtractor={x => x.id} renderItem={({ item }) =>
-            <Row icon="musical-note" title={item.name} sub={item.artist_name}
+            <Row icon="musical-note" title={item.title} sub={item.user.name} art={item.artwork?.['150x150']}
               right={busy === item.id ? <ActivityIndicator color={RED} /> : <Btn icon="download-outline" disabled={!!busy} onPress={() => get(item)} />} />} />
         </> : <>
           {screen === 'find'
             ? <TextInput autoFocus style={input} placeholder="Search your songs" placeholderTextColor={GREY} value={q} onChangeText={setQ} />
-            : <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8 }}>
+            : <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ gap: 8 }}>
               {([['game-controller', 'Game', () => Alert.alert('Coming soon')],
                 ['videocam', 'Videos', () => Alert.alert('Coming soon')],
                 ['heart', 'Favorites', () => setFilter({ label: 'Favorites', test: () => byIds(d.fav) })],
                 ['time', 'Recent', () => setFilter({ label: 'Recent', test: () => byIds(d.recent) })],
                 ['scan', 'Scan', () => setScreen('scan')],
-                ['grid', 'Edit', sleep]] as [Icon, string, () => void][]).map(([icon, label, fn]) =>
-                <Pressable key={label} onPress={fn} style={{ width: 80, backgroundColor: CARD, borderRadius: 14, padding: 14, alignItems: 'center', gap: 6 }}>
-                  <Ionicons name={icon} size={28} color={RED} /><T s={13}>{label}</T></Pressable>)}
+                ['grid', 'Edit', () => setSheet('edit')]] as [Icon, string, () => void][]).filter(c => !d.hidden?.includes(c[1])).map(([icon, label, fn]) =>
+                <Press key={label} onPress={fn} style={{ width: 80, backgroundColor: CARD, borderRadius: 14, padding: 14, alignItems: 'center', gap: 6 }}>
+                  <Ionicons name={icon} size={28} color={RED} /><T s={13}>{label}</T></Press>)}
             </ScrollView>}
           {screen !== 'find' && <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 18 }}>
             {TABS.map(n => <Pressable key={n} onPress={() => { setTab(n); setFilter(null); }}>
               <T c={n === tab ? '#fff' : GREY} style={{ borderBottomWidth: 2, borderColor: n === tab ? '#fff' : '#000', paddingBottom: 8 }}>{n}</T></Pressable>)}
           </View>}
-          {songs ? <FlatList data={shown} keyExtractor={t => t.id}
+          <Appear key={tab + (filter?.label ?? '')} style={{ flex: 1 }}>{songs ? <FlatList data={shown} keyExtractor={t => t.id}
             ListHeaderComponent={<Pressable onPress={() => { if (shown.length) { setMode('shuffle'); play(shown[Math.floor(Math.random() * shown.length)], shown); } }}
               style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 }}>
-              <Ionicons name="play-circle" size={44} color={RED} /><T s={18}>{filter?.label || 'Shuffle'}</T><T c={GREY}>{shown.length} track(s)</T></Pressable>}
+              <Ionicons name="play-circle" size={44} color={RED} /><T s={18}>{filter?.label || 'Shuffle'}</T><T c={GREY} style={{ flex: 1 }}>{shown.length} track(s)</T>{!filter && <Btn icon="swap-vertical" onPress={() => setSorted(!sorted)} />}</Pressable>}
             renderItem={({ item }) => <Row icon="musical-note" title={item.title} art={item.art} sub={item.album ? `${item.artist} - ${item.album}` : item.artist} onPress={() => play(item, shown)} right={<Btn icon="ellipsis-vertical" color={GREY} onPress={() => rowMenu(item)} />} />} />
           : tab === 'Playlists' ? <ScrollView>
             {!Object.keys(d.lists).length && <View style={{ alignItems: 'center', gap: 12, paddingVertical: 40 }}><Ionicons name="file-tray" size={96} color={GREY} /><T numberOfLines={2}>The playlists you created will be here.</T></View>}
-            {Object.entries(d.lists).map(([n, ids]) => <Row key={n} icon="list" title={n} sub={`${ids.length} track(s)`} onPress={() => setFilter({ label: n, test: () => byIds(ids) })} />)}
+            {Object.entries(d.lists).map(([n, ids]) => <Row key={n} icon="list" title={n} sub={`${ids.length} track(s)`} onLongPress={() => Alert.alert('Delete playlist?', n, [{ text: 'Cancel' }, { text: 'Delete', onPress: () => { const { [n]: _, ...lists } = d.lists; update({ lists }); } }])} onPress={() => setFilter({ label: n, test: () => byIds(ids) })} />)}
             <TextInput style={input} placeholder="New playlist name" placeholderTextColor={GREY} value={newList} onChangeText={setNewList} />
             <Pressable onPress={() => { const n = newList.trim(); if (n && !d.lists[n]) { update({ lists: { ...d.lists, [n]: [] } }); setNewList(''); } }}>
               <T c={RED} style={{ textAlign: 'center', padding: 8 }}>Create new playlist</T></Pressable>
@@ -183,21 +209,53 @@ function Main() {
             ListHeaderComponent={<View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><T c={GREY}>{group(key!).length} {tab === 'Folders' ? 'file' : tab.slice(0, -1).toLowerCase()}(s)</T><Btn icon="swap-vertical" onPress={() => setSorted(!sorted)} /></View>}
             renderItem={({ item: [n, c] }) =>
             <Row icon={tab === 'Folders' ? 'folder' : tab === 'Artists' ? 'person' : 'disc'} title={n} sub={`${c} track(s)`}
-              onPress={() => setFilter({ label: n, test: () => tracks.filter(t => key!(t) === n) })} />} />}
+              onPress={() => setFilter({ label: n, test: () => tracks.filter(t => key!(t) === n) })} />} />}</Appear>
         </>}
 
-        {now && <Pressable onPress={() => setFull(true)} style={{ flexDirection: 'row', alignItems: 'center', gap: 16, backgroundColor: '#333', borderRadius: 40, padding: 16 }}>
+        {now && screen !== 'online' && <Appear><Press onPress={() => setFull(true)} style={{ flexDirection: 'row', alignItems: 'center', gap: 16, backgroundColor: '#333', borderRadius: 40, padding: 16 }}>
           <Art uri={now.art} size={44} /><T style={{ flex: 1 }}>{now.title} - {now.artist}</T>
           <Btn icon={status.playing ? 'pause' : 'play'} onPress={() => status.playing ? player.pause() : player.play()} />
           <Btn icon="play-skip-forward" onPress={() => step(1)} />
-          <Btn icon="list" onPress={() => { setScreen('library'); setFilter({ label: 'Queue', test: () => queue }); }} />
-        </Pressable>}
-        <View style={{ flexDirection: 'row', alignSelf: 'center', gap: 48, backgroundColor: CARD, borderRadius: 40, paddingHorizontal: 40, paddingVertical: 10, marginVertical: 8 }}>
-          {([['library', 'musical-notes', 'Library'], ['search', 'search', 'Search']] as [string, Icon, string][]).map(([s, icon, label]) =>
+          <Btn icon="list" onPress={() => setSheet('queue')} />
+        </Press></Appear>}
+        <View style={{ flexDirection: 'row', alignSelf: 'center', gap: 36, backgroundColor: CARD, borderRadius: 40, paddingHorizontal: 40, paddingVertical: 10, marginVertical: 8 }}>
+          {([['library', 'musical-notes', 'Library'], ['search', 'search', 'Search'], ['online', 'globe', 'Online']] as [string, Icon, string][]).map(([s, icon, label]) =>
             <Pressable key={s} onPress={() => { setScreen(s); setQ(''); setFilter(null); }} style={{ alignItems: 'center' }}>
               <Ionicons name={icon} size={24} color={screen === s ? '#fff' : GREY} /><T s={13} c={screen === s ? '#fff' : GREY}>{label}</T></Pressable>)}
         </View>
       </View>
+
+      <Modal visible={!!sheet} transparent animationType="slide" onRequestClose={() => setSheet(null)}>
+        <Pressable style={{ flex: 1 }} onPress={() => setSheet(null)} />
+        <View style={{ maxHeight: '75%', backgroundColor: CARD, borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 20 }}>
+          {sheet === 'song' && song ? <ScrollView>
+            <T s={18} style={{ marginBottom: 8 }}>{song.title}</T>
+            <Row icon="play-skip-forward" title="Play next" sub={song.artist} onPress={() => { playNext(song); setSheet(null); }} />
+            <Row icon="add" title="Add to queue" sub={`${queue.length} in queue`} onPress={() => { setQueue([...queue.filter(x => x.id !== song.id), song]); setSheet(null); }} />
+            <Row icon={d.fav.includes(song.id) ? 'heart' : 'heart-outline'} title="Favorite" sub={d.fav.includes(song.id) ? 'Added' : 'Not added'} onPress={() => update({ fav: d.fav.includes(song.id) ? d.fav.filter(i => i !== song.id) : [...d.fav, song.id] })} />
+            {Object.entries(d.lists).map(([n, ids]) => <Row key={n} icon="list" title={n} sub={ids.includes(song.id) ? 'Added, tap to remove' : 'Tap to add'} onPress={() => toggleList(n, song.id)} />)}
+            <Row icon="share-social" title="Share" sub="Send the song name" onPress={() => Share.share({ message: `${song.title} - ${song.artist}` })} />
+            <Row icon="information-circle" title="Song info" sub={song.file} onPress={() => Alert.alert(song.title, `Artist: ${song.artist}\nAlbum: ${albumOf(song)}\nFolder: ${song.folder}\nFile: ${song.file}`)} />
+          </ScrollView> : sheet === 'queue' || sheet === 'history' ? <>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-around', paddingBottom: 12 }}>
+              <Pressable onPress={() => setSheet('queue')}><T c={sheet === 'queue' ? '#fff' : GREY}>Queue</T></Pressable>
+              <Pressable onPress={() => setSheet('history')}><T c={sheet === 'history' ? '#fff' : GREY}>History</T></Pressable>
+            </View>
+            <FlatList data={sheet === 'queue' ? queue : byIds(d.recent)} keyExtractor={t => t.id} renderItem={({ item }) =>
+              <Row icon="musical-note" art={item.art} title={item.title} sub={item.artist} onPress={() => play(item, sheet === 'queue' ? queue : byIds(d.recent))}
+                right={sheet === 'queue' ? <Btn icon="close-circle-outline" color={GREY} onPress={() => setQueue(queue.filter(t => t.id !== item.id))} /> : undefined} />} />
+          </> : sheet === 'edit' ? ['Game', 'Videos', 'Favorites', 'Recent', 'Scan'].map(n => {
+            const off = d.hidden?.includes(n);
+            return <Row key={n} icon={off ? 'eye-off' : 'eye'} title={n} sub={off ? 'Hidden' : 'Shown'} onPress={() => update({ hidden: off ? d.hidden!.filter(x => x !== n) : [...(d.hidden ?? []), n] })} />;
+          }) : <ScrollView>
+            <Row icon="download" title="Download folder" sub={d.dir ? 'Selected' : 'Not selected'} onPress={chooseFolder} />
+            <Row icon="document-text" title="Music and lyrics folder" sub={d.musicDir ? 'Selected' : 'Not selected'} onPress={chooseMusicDir} />
+            <Row icon="scan" title="Find local files" sub="Scan this phone" onPress={() => { setSheet(null); setScreen('scan'); }} />
+            <Row icon="moon" title="Sleep timer" sub="Pause after a set time" onPress={sleep} />
+            <Row icon="information-circle" title="About" sub="SSE Music" onPress={() => Alert.alert('SSE Music', 'Version 1.0.0-beta.1')} />
+          </ScrollView>}
+        </View>
+      </Modal>
 
       <Modal visible={full && !!now} animationType="slide" onRequestClose={() => setFull(false)}>
         {now && <SafeAreaView style={{ flex: 1, backgroundColor: '#5a241d', padding: 20 }}>
@@ -207,19 +265,17 @@ function Main() {
               {['Cover', 'Lyric'].map((n, i) => <Pressable key={n} onPress={() => setLyric(!!i)} style={{ backgroundColor: lyric === !!i ? '#fff' : 'transparent', borderRadius: 24, paddingHorizontal: 22, paddingVertical: 8 }}>
                 <T c={lyric === !!i ? '#000' : '#fff'}>{n}</T></Pressable>)}
             </View>
-            <Btn icon="ellipsis-vertical" onPress={() => addToList(now)} />
+            <Btn icon="ellipsis-vertical" onPress={() => { setFull(false); rowMenu(now); }} />
           </View>
-          {lyric && !editLyric && /\[\d+:\d+/.test(d.lyrics[now.id] || '')
-            ? <Pressable style={{ flex: 1, justifyContent: 'center', gap: 24 }} onLongPress={() => setEditLyric(true)}>
-              {(() => {
-                const lines = [...(d.lyrics[now.id] || '').matchAll(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/g)].map(m => ({ at: +m[1] * 60 + +m[2], words: m[3] }));
-                const i = Math.max(0, lines.filter(l => l.at <= status.currentTime).length - 1);
-                return lines.slice(i, i + 4).map((l, n) => <T key={l.at} s={n ? 20 : 28} c={n ? '#ffffff66' : '#fff'} numberOfLines={3}>{l.words}</T>);
-              })()}
-            </Pressable>
-            : lyric ? <TextInput onBlur={() => setEditLyric(false)} onFocus={() => setEditLyric(true)} multiline style={{ flex: 1, color: '#fff', fontSize: 22, textAlignVertical: 'top', marginVertical: 24 }} placeholder="Paste lyrics for this song" placeholderTextColor="#ffffff88"
-              value={d.lyrics[now.id] || ''} onChangeText={v => update({ lyrics: { ...d.lyrics, [now.id]: v } })} />
-            : <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}><Art uri={now.art} size={300} /></View>}
+          {lyric ? <View style={{ flex: 1, justifyContent: 'center', gap: 22 }}>
+            {lines.length ? lines.slice(at, at + 5).map((l, n) => <T key={at + n} s={n ? 20 : 28} c={n ? '#ffffff66' : '#fff'} numberOfLines={3}>{l.words || '♪'}</T>)
+              : <>
+                <T c="#ffffff88" style={{ textAlign: 'center' }}>No lyrics found</T>
+                <T c="#ffffffaa" s={14} numberOfLines={3} style={{ textAlign: 'center' }}>Put a .lrc file with the song’s name in its folder, then allow access to that folder.</T>
+                <Pressable onPress={chooseMusicDir} style={{ alignSelf: 'center', backgroundColor: '#ffffff22', borderRadius: 24, padding: 14 }}><T>Choose music folder</T></Pressable>
+              </>}
+          </View>
+            : <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}><Spin on={status.playing}><View style={{ borderRadius: 150, overflow: 'hidden' }}><Art uri={now.art} size={300} /></View></Spin></View>}
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             <View style={{ flex: 1 }}><T s={24} style={{ fontWeight: 'bold' }}>{now.title}</T><T c="#ffffff99">{now.artist}</T></View>{heart(now)}
           </View>
@@ -229,12 +285,18 @@ function Main() {
               <View style={{ height: 6, borderRadius: 3, backgroundColor: '#fff', width: `${status.duration ? (status.currentTime / status.duration) * 100 : 0}%` }} /></View>
           </Pressable>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><T s={13}>{fmt(status.currentTime)}</T><T s={13}>{fmt(status.duration)}</T></View>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-around', paddingTop: 16 }}>
+            <Btn icon="play-back" onPress={() => player.seekTo(Math.max(0, status.currentTime - 10))} />
+            <Pressable onPress={() => { const r = rate >= 2 ? 0.75 : rate + 0.25; setRate(r); player.setPlaybackRate(r); }}><T>{rate}x</T></Pressable>
+            <Btn icon="moon-outline" onPress={sleep} />
+            <Btn icon="play-forward" onPress={() => player.seekTo(status.currentTime + 10)} />
+          </View>
           <View style={{ flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingVertical: 24 }}>
             <Btn icon={mode === 'shuffle' ? 'shuffle' : 'repeat'} color={mode === 'one' ? RED : '#fff'} onPress={() => setMode(mode === 'all' ? 'one' : mode === 'one' ? 'shuffle' : 'all')} />
             <Btn icon="play-skip-back" size={32} onPress={() => step(-1)} />
             <Btn icon={status.playing ? 'pause-circle-outline' : 'play-circle-outline'} size={84} onPress={() => status.playing ? player.pause() : player.play()} />
             <Btn icon="play-skip-forward" size={32} onPress={() => step(1)} />
-            <Btn icon="list" onPress={() => { setFull(false); setFilter({ label: 'Queue', test: () => queue }); setScreen('library'); }} />
+            <Btn icon="list" onPress={() => { setFull(false); setSheet('queue'); }} />
           </View>
         </SafeAreaView>}
       </Modal>
