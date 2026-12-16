@@ -39,7 +39,7 @@ export async function scan(downloadDir: string | null): Promise<Track[]> {
     while (more) {
       const page = await MediaLibrary.getAssetsAsync({ mediaType: 'audio', first: 500, after });
       page.assets.forEach(x =>
-        found.set(x.filename, toTrack(x.uri, x.filename, names[x.albumId] || 'Music')));
+        found.set(x.filename, toTrack(x.uri, x.filename, (x.albumId && names[x.albumId]) || 'Music')));
       after = page.endCursor;
       more = page.hasNextPage;
     }

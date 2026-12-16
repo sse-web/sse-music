@@ -106,7 +106,7 @@ function Main() {
       update({ dir, albums: { ...d.albums, [file.replace(/\.mp3$/, '')]: item.album_name } });
       await rescan(dir);
       Alert.alert('Downloaded', file);
-    } catch (e) { Alert.alert('Download failed', e.message); }
+    } catch (e) { Alert.alert('Download failed', e instanceof Error ? e.message : String(e)); }
     setBusy(null);
   };
   const addToList = (t: Track) => Alert.alert('Add to playlist', t.title,
@@ -193,7 +193,7 @@ function Main() {
           <Btn icon="list" onPress={() => { setScreen('library'); setFilter({ label: 'Queue', test: () => queue }); }} />
         </Pressable>}
         <View style={{ flexDirection: 'row', alignSelf: 'center', gap: 48, backgroundColor: CARD, borderRadius: 40, paddingHorizontal: 40, paddingVertical: 10, marginVertical: 8 }}>
-          {[['library', 'musical-notes', 'Library'], ['search', 'search', 'Search']].map(([s, icon, label]) =>
+          {([['library', 'musical-notes', 'Library'], ['search', 'search', 'Search']] as [string, Icon, string][]).map(([s, icon, label]) =>
             <Pressable key={s} onPress={() => { setScreen(s); setQ(''); setFilter(null); }} style={{ alignItems: 'center' }}>
               <Ionicons name={icon} size={24} color={screen === s ? '#fff' : GREY} /><T s={13} c={screen === s ? '#fff' : GREY}>{label}</T></Pressable>)}
         </View>
@@ -230,7 +230,7 @@ function Main() {
           </Pressable>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><T s={13}>{fmt(status.currentTime)}</T><T s={13}>{fmt(status.duration)}</T></View>
           <View style={{ flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingVertical: 24 }}>
-            <Btn icon={mode === 'shuffle' ? 'shuffle' : 'repeat'} color={mode === 'one' ? RED : '#fff'} onPress={() => setMode({ all: 'one', one: 'shuffle', shuffle: 'all' }[mode])} />
+            <Btn icon={mode === 'shuffle' ? 'shuffle' : 'repeat'} color={mode === 'one' ? RED : '#fff'} onPress={() => setMode(mode === 'all' ? 'one' : mode === 'one' ? 'shuffle' : 'all')} />
             <Btn icon="play-skip-back" size={32} onPress={() => step(-1)} />
             <Btn icon={status.playing ? 'pause-circle-outline' : 'play-circle-outline'} size={84} onPress={() => status.playing ? player.pause() : player.play()} />
             <Btn icon="play-skip-forward" size={32} onPress={() => step(1)} />
